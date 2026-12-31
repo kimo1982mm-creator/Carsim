@@ -2,10 +2,17 @@ using UnityEngine;
 
 public class GameBootstrap : MonoBehaviour
 {
+    private static readonly string[] CarPaths =
+    {
+        "CarModels/McLarenP1/McLarenP1",
+        "CarModels/HennesseyVenomGT/HennesseyVenomGT",
+        "CarModels/MercedesAMG/MercedesAMG"
+    };
+
     public GameObject[] carModels = new GameObject[3];
 
     private GameObject currentCar;
-    private int selectedCar = 0;
+    private int selectedCar;
 
     private float gas;
     private float brake;
@@ -13,6 +20,9 @@ public class GameBootstrap : MonoBehaviour
     private float speed;
 
     private bool handbrake;
+    private bool leftPressed;
+    private bool rightPressed;
+
     private Camera followCamera;
 
     void Start()
@@ -25,20 +35,22 @@ public class GameBootstrap : MonoBehaviour
 
     void LoadCar(int index)
     {
-        string[] paths = {
-            "CarModels/McLarenP1/McLarenP1",
-            "CarModels/HennesseyVenomGT/HennesseyVenomGT",
-            "CarModels/MercedesAMG/MercedesAMG"
-        };
+        int count = CarPaths.Length;
+        if (count == 0)
+            return;
 
-        GameObject prefab = carModels[index];
+        index = ((index % count) + count) % count;
+
+        GameObject prefab = (carModels != null && index < carModels.Length)
+            ? carModels[index]
+            : null;
 
         if (prefab == null)
-            prefab = Resources.Load<GameObject>(paths[index]);
+            prefab = Resources.Load<GameObject>(CarPaths[index]);
 
         if (prefab == null)
         {
-            Debug.LogError("Car model missing: " + paths[index]);
+            Debug.LogError("Car model missing: " + CarPaths[index]);
             return;
         }
 
@@ -52,7 +64,12 @@ public class GameBootstrap : MonoBehaviour
         );
 
         selectedCar = index;
-        speed = 0;
+        speed = 0f;
+        gas = 0f;
+        brake = 0f;
+        steering = 0f;
+        leftPressed = false;
+        rightPressed = false;
     }
 
     void Update()
@@ -61,20 +78,23 @@ public class GameBootstrap : MonoBehaviour
             return;
 
         float targetSpeed = handbrake
-            ? 0
+            ? 0f
             : gas * 22f - brake * 8f;
 
+        float accelRate = handbrake ? 24f : 8f;
         speed = Mathf.MoveTowards(
             speed,
             targetSpeed,
-            Time.deltaTime * 8f
+            Time.deltaTime * accelRate
         );
 
-        currentCar.transform.Rotate(
-            0,
-            steering * speed * 2f * Time.deltaTime,
-            0
-        );
+        // الحفاظ على اتجاه منطقي لللف حتى لو السرعة صغيرة أو سالبة
+        float turnFactor = Mathf.Abs(speed) < 0.5f
+            ? (speed >= 0f ? 0.5f : -0.5f)
+            : speed;
+
+        float turnAmount = handbrake ? 0f : steering * turnFactor * 2f * Time.deltaTime;
+        currentCar.transform.Rotate(0f, turnAmount, 0f);
 
         currentCar.transform.position +=
             currentCar.transform.forward *
@@ -83,11 +103,17 @@ public class GameBootstrap : MonoBehaviour
 
     void LateUpdate()
     {
-        if (currentCar == null || followCamera == null)
+        if (currentCar == null)
+            return;
+
+        if (followCamera == null)
+            followCamera = Camera.main;
+
+        if (followCamera == null)
             return;
 
         Vector3 target = currentCar.transform.TransformPoint(
-            new Vector3(0, 4, -9)
+            new Vector3(0f, 4f, -9f)
         );
 
         followCamera.transform.position = Vector3.Lerp(
@@ -101,29 +127,35 @@ public class GameBootstrap : MonoBehaviour
 
     public void OnNativeButton(string message)
     {
-        string[] parts = message.Split(':');
+        if (string.IsNullOrWhiteSpace(message))
+            return;
 
+        string[] parts = message.Split(':');
         if (parts.Length != 2)
             return;
 
-        bool pressed = parts[1] == "1";
+        string action = parts[0].Trim().ToUpperInvariant();
+        string value = parts[1].Trim();
+        bool pressed = value == "1" || value.Equals("true", System.StringComparison.OrdinalIgnoreCase);
 
-        switch (parts[0])
+        switch (action)
         {
             case "GAS":
-                gas = pressed ? 1 : 0;
+                gas = pressed ? 1f : 0f;
                 break;
 
             case "BRAKE":
-                brake = pressed ? 1 : 0;
+                brake = pressed ? 1f : 0f;
                 break;
 
             case "LEFT":
-                steering = pressed ? -1 : 0;
+                leftPressed = pressed;
+                UpdateSteering();
                 break;
 
             case "RIGHT":
-                steering = pressed ? 1 : 0;
+                rightPressed = pressed;
+                UpdateSteering();
                 break;
 
             case "PARK":
@@ -133,9 +165,21 @@ public class GameBootstrap : MonoBehaviour
 
             case "CAR":
                 if (pressed)
-                    LoadCar((selectedCar + 1) % 3);
+                    LoadCar(selectedCar + 1);
                 break;
         }
+    }
+
+    private void UpdateSteering()
+    {
+        if (leftPressed && rightPressed)
+            steering = 0f;
+        else if (leftPressed)
+            steering = -1f;
+        else if (rightPressed)
+            steering = 1f;
+        else
+            steering = 0f;
     }
 
     void InstallJavaControls()
@@ -144,15 +188,18 @@ public class GameBootstrap : MonoBehaviour
         try
         {
             using (AndroidJavaClass unity =
-                new AndroidJavaClass(
-                    "com.unity3d.player.UnityPlayer"))
+                new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
             using (AndroidJavaObject activity =
-                unity.GetStatic<AndroidJavaObject>(
-                    "currentActivity"))
+                unity.GetStatic<AndroidJavaObject>("currentActivity"))
             using (AndroidJavaClass controls =
-                new AndroidJavaClass(
-                    "com.carshift.legacy.LegacyControls"))
+                new AndroidJavaClass("com.carshift.legacy.LegacyControls"))
             {
+                if (activity == null)
+                {
+                    Debug.LogWarning("Unity currentActivity is null.");
+                    return;
+                }
+
                 controls.CallStatic("install", activity);
             }
         }
