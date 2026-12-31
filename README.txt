@@ -1,0 +1,1 @@
+Build an Android library AAR with an Android Gradle Plugin/Gradle/JDK combination compatible with Unity 2018.4. Add unity-classes.jar from the installed Unity Android playback engine as compileOnly dependency, then copy the built AAR into Assets/Plugins/Android. This Java source alone is NOT compiled by Unity. The C# bridge falls back to Unity touch UI when the AAR is missing.
