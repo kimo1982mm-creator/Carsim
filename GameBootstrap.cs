@@ -9,10 +9,19 @@ public class GameBootstrap : MonoBehaviour
         "CarModels/MercedesAMG/MercedesAMG"
     };
 
+    private static readonly string[] EngineSoundPaths =
+    {
+        "Audio/Engines/McLarenP1_Engine",
+        "Audio/Engines/HennesseyVenomGT_Engine",
+        "Audio/Engines/MercedesAMG_Engine"
+    };
+
     public GameObject[] carModels = new GameObject[3];
+    public AudioClip[] engineClips = new AudioClip[3];
+    public AudioClip handbrakeClip;
 
     private GameObject currentCar;
-    private int selectedCar;
+    private int selectedCar = 0;
 
     private float gas;
     private float brake;
@@ -20,30 +29,41 @@ public class GameBootstrap : MonoBehaviour
     private float speed;
 
     private bool handbrake;
-    private bool leftPressed;
-    private bool rightPressed;
-
     private Camera followCamera;
+
+    private AudioSource engineAudio;
+    private AudioSource sfxAudio;
 
     void Start()
     {
         followCamera = Camera.main;
+        SetupAudio();
 
         LoadCar(0);
         InstallJavaControls();
     }
 
+    void SetupAudio()
+    {
+        engineAudio = gameObject.AddComponent<AudioSource>();
+        engineAudio.loop = true;
+        engineAudio.playOnAwake = false;
+        engineAudio.spatialBlend = 0f;
+        engineAudio.volume = 0.6f;
+
+        sfxAudio = gameObject.AddComponent<AudioSource>();
+        sfxAudio.loop = false;
+        sfxAudio.playOnAwake = false;
+        sfxAudio.spatialBlend = 0f;
+        sfxAudio.volume = 0.8f;
+    }
+
     void LoadCar(int index)
     {
-        int count = CarPaths.Length;
-        if (count == 0)
+        if (index < 0 || index >= CarPaths.Length)
             return;
 
-        index = ((index % count) + count) % count;
-
-        GameObject prefab = (carModels != null && index < carModels.Length)
-            ? carModels[index]
-            : null;
+        GameObject prefab = carModels[index];
 
         if (prefab == null)
             prefab = Resources.Load<GameObject>(CarPaths[index]);
@@ -64,12 +84,35 @@ public class GameBootstrap : MonoBehaviour
         );
 
         selectedCar = index;
-        speed = 0f;
-        gas = 0f;
-        brake = 0f;
-        steering = 0f;
-        leftPressed = false;
-        rightPressed = false;
+        speed = 0;
+        gas = 0;
+        brake = 0;
+        steering = 0;
+
+        LoadEngineSound(index);
+    }
+
+    void LoadEngineSound(int index)
+    {
+        AudioClip clip = (engineClips != null && index < engineClips.Length)
+            ? engineClips[index]
+            : null;
+
+        if (clip == null && index < EngineSoundPaths.Length)
+            clip = Resources.Load<AudioClip>(EngineSoundPaths[index]);
+
+        engineAudio.clip = clip;
+
+        if (clip != null)
+        {
+            engineAudio.pitch = 0.8f;
+            if (!engineAudio.isPlaying)
+                engineAudio.Play();
+        }
+        else
+        {
+            engineAudio.Stop();
+        }
     }
 
     void Update()
@@ -78,42 +121,48 @@ public class GameBootstrap : MonoBehaviour
             return;
 
         float targetSpeed = handbrake
-            ? 0f
+            ? 0
             : gas * 22f - brake * 8f;
 
-        float accelRate = handbrake ? 24f : 8f;
         speed = Mathf.MoveTowards(
             speed,
             targetSpeed,
-            Time.deltaTime * accelRate
+            Time.deltaTime * 8f
         );
 
-        // الحفاظ على اتجاه منطقي لللف حتى لو السرعة صغيرة أو سالبة
-        float turnFactor = Mathf.Abs(speed) < 0.5f
-            ? (speed >= 0f ? 0.5f : -0.5f)
-            : speed;
-
-        float turnAmount = handbrake ? 0f : steering * turnFactor * 2f * Time.deltaTime;
-        currentCar.transform.Rotate(0f, turnAmount, 0f);
+        currentCar.transform.Rotate(
+            0,
+            steering * speed * 2f * Time.deltaTime,
+            0
+        );
 
         currentCar.transform.position +=
             currentCar.transform.forward *
             speed * Time.deltaTime;
+
+        UpdateEngineSound();
+    }
+
+    void UpdateEngineSound()
+    {
+        if (engineAudio == null || engineAudio.clip == null)
+            return;
+
+        float speedRatio = Mathf.Clamp01(Mathf.Abs(speed) / 22f);
+        float revBoost = handbrake ? 0.15f : gas * 0.45f;
+        float targetPitch = 0.75f + speedRatio * 1.35f + revBoost;
+
+        engineAudio.pitch = Mathf.Lerp(engineAudio.pitch, targetPitch, Time.deltaTime * 8f);
+        engineAudio.volume = Mathf.Lerp(0.35f, 0.9f, Mathf.Clamp01(speedRatio + gas * 0.4f));
     }
 
     void LateUpdate()
     {
-        if (currentCar == null)
-            return;
-
-        if (followCamera == null)
-            followCamera = Camera.main;
-
-        if (followCamera == null)
+        if (currentCar == null || followCamera == null)
             return;
 
         Vector3 target = currentCar.transform.TransformPoint(
-            new Vector3(0f, 4f, -9f)
+            new Vector3(0, 4, -9)
         );
 
         followCamera.transform.position = Vector3.Lerp(
@@ -127,59 +176,45 @@ public class GameBootstrap : MonoBehaviour
 
     public void OnNativeButton(string message)
     {
-        if (string.IsNullOrWhiteSpace(message))
-            return;
-
         string[] parts = message.Split(':');
+
         if (parts.Length != 2)
             return;
 
-        string action = parts[0].Trim().ToUpperInvariant();
-        string value = parts[1].Trim();
-        bool pressed = value == "1" || value.Equals("true", System.StringComparison.OrdinalIgnoreCase);
+        bool pressed = parts[1] == "1";
 
-        switch (action)
+        switch (parts[0])
         {
             case "GAS":
-                gas = pressed ? 1f : 0f;
+                gas = pressed ? 1 : 0;
                 break;
 
             case "BRAKE":
-                brake = pressed ? 1f : 0f;
+                brake = pressed ? 1 : 0;
                 break;
 
             case "LEFT":
-                leftPressed = pressed;
-                UpdateSteering();
+                steering = pressed ? -1 : 0;
                 break;
 
             case "RIGHT":
-                rightPressed = pressed;
-                UpdateSteering();
+                steering = pressed ? 1 : 0;
                 break;
 
             case "PARK":
                 if (pressed)
+                {
                     handbrake = !handbrake;
+                    if (handbrake && handbrakeClip != null)
+                        sfxAudio.PlayOneShot(handbrakeClip);
+                }
                 break;
 
             case "CAR":
                 if (pressed)
-                    LoadCar(selectedCar + 1);
+                    LoadCar((selectedCar + 1) % 3);
                 break;
         }
-    }
-
-    private void UpdateSteering()
-    {
-        if (leftPressed && rightPressed)
-            steering = 0f;
-        else if (leftPressed)
-            steering = -1f;
-        else if (rightPressed)
-            steering = 1f;
-        else
-            steering = 0f;
     }
 
     void InstallJavaControls()
@@ -188,18 +223,15 @@ public class GameBootstrap : MonoBehaviour
         try
         {
             using (AndroidJavaClass unity =
-                new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+                new AndroidJavaClass(
+                    "com.unity3d.player.UnityPlayer"))
             using (AndroidJavaObject activity =
-                unity.GetStatic<AndroidJavaObject>("currentActivity"))
+                unity.GetStatic<AndroidJavaObject>(
+                    "currentActivity"))
             using (AndroidJavaClass controls =
-                new AndroidJavaClass("com.carshift.legacy.LegacyControls"))
+                new AndroidJavaClass(
+                    "com.carshift.legacy.LegacyControls"))
             {
-                if (activity == null)
-                {
-                    Debug.LogWarning("Unity currentActivity is null.");
-                    return;
-                }
-
                 controls.CallStatic("install", activity);
             }
         }
